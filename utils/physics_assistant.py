@@ -1,10 +1,25 @@
 import json
+import re
 import urllib.error
 import urllib.request
 import uuid
 
+import numpy as np
+
 
 API_URL = "https://api.openai.com/v1"
+EXPLANATION_TERMS = (
+    "explain", "describe", "overview", "summary", "summarize",
+    "ملخص", "اشرح", "لخص",
+)
+
+
+def is_explanation_request(question):
+    lowered = question.casefold()
+    return any(
+        re.search(rf"(?<!\w){re.escape(term)}(?!\w)", lowered)
+        for term in EXPLANATION_TERMS
+    )
 
 
 def _request(url, api_key, body, content_type="application/json"):
@@ -55,54 +70,159 @@ def answer_with_api(question, experiment_name, equation, parameters, api_key):
     return response["choices"][0]["message"]["content"].strip()
 
 
-def local_answer(question, experiment_name, equation, parameters, lang="en"):
-    """Give useful experiment-aware guidance without requiring network access or a key."""
+def local_answer(
+    question,
+    experiment_name,
+    equation,
+    parameters,
+    lang="en",
+    description="",
+    result=None,
+    response_type=None,
+):
+    """Generate concise, experiment-aware teaching responses offline."""
     lowered = question.casefold()
-    if lang == "fr":
-        if any(word in lowered for word in ("param", "config", "régl", "regl")):
+    is_french = lang == "fr"
+    if response_type is None:
+        if any(
+            word in lowered
+            for word in ("model", "equation", "assumption", "modèle", "équation")
+        ):
+            response_type = "model"
+        elif any(
+            word in lowered
+            for word in ("result", "résultat", "resultat", "interpret", "graph")
+        ):
+            response_type = "results"
+        elif is_explanation_request(question):
+            response_type = "experiment"
+        else:
+            response_type = "guidance"
+
+    formatted_parameters = ", ".join(
+        f"{name} = {value}" for name, value in parameters.items()
+    ) or ("non spécifiés" if is_french else "not specified")
+    model_equation = equation or (
+        "non spécifiée" if is_french else "not specified"
+    )
+    is_ideal_gas = any(
+        name in experiment_name.casefold()
+        for name in ("ideal gas", "gaz parfait")
+    )
+
+    if response_type == "model":
+        if is_ideal_gas and is_french:
             guidance = (
-                "Changez un seul paramètre à la fois pour isoler son effet. "
-                "Commencez par les valeurs par défaut, lancez la simulation, puis "
-                "comparez les courbes et unités après chaque modification."
+                "**Modèle :** PV = nRT; à n et T constants, P = nRT/V et PV reste "
+                "constant (loi de Boyle). Hypothèses : gaz idéal, transformation "
+                "isotherme et quantité de matière fixe; volume moléculaire et interactions "
+                "négligés."
             )
-        elif any(word in lowered for word in ("équation", "equation", "loi", "modèle", "modele")):
-            guidance = f"Le modèle de cette expérience est **{equation or 'non spécifié'}**."
-        elif any(word in lowered for word in ("graph", "courbe", "résultat", "resultat")):
+        elif is_ideal_gas:
             guidance = (
-                "Lancez la simulation pour afficher les métriques, les courbes et "
-                "l'analyse scientifique calculée à partir des données."
+                "**Model:** PV = nRT; at fixed n and T, P = nRT/V and PV remains "
+                "constant (Boyle's law). Assumptions: ideal gas, isothermal process, "
+                "fixed amount of gas, and negligible molecular volume and interactions."
+            )
+        elif is_french:
+            guidance = (
+                f"**Modèle :** {model_equation}. Les paramètres saisis sont maintenus "
+                "constants pendant le calcul; les effets absents de l'équation sont négligés."
             )
         else:
             guidance = (
-                "Précisez la grandeur que vous voulez étudier et l'effet à observer. "
-                "Je peux suggérer un réglage, expliquer le modèle ou aider à interpréter "
-                "les résultats."
+                f"**Model:** {model_equation}. Entered parameters are held fixed during "
+                "the calculation; effects not represented in the equation are neglected."
             )
-        return (
-            f"**{experiment_name}**\n\n{guidance}\n\n"
-            f"Paramètres actuels : {json.dumps(parameters, ensure_ascii=False)}"
+    elif response_type == "experiment":
+        purpose = description or (
+            "Étudier les relations physiques décrites par le modèle."
+            if is_french else "Study the physical relationships represented by the model."
         )
-
-    if any(word in lowered for word in ("parameter", "configure", "setting", "change")):
+        if is_french:
+            guidance = (
+                f"**But :** {purpose} **Principe :** les grandeurs sont reliées par "
+                f"{model_equation}; modifiez les paramètres pour observer cette relation."
+            )
+        else:
+            guidance = (
+                f"**Purpose:** {purpose} **Principle:** the quantities are related by "
+                f"{model_equation}; vary the inputs to observe that relationship."
+            )
+    elif response_type == "results":
+        if result is None:
+            guidance = (
+                "Lancez la simulation pour obtenir les valeurs calculées."
+                if is_french else "Run the simulation to obtain calculated values."
+            )
+        else:
+            x = np.asarray(result.x, dtype=float)
+            y = np.asarray(result.y, dtype=float)
+            finite = np.isfinite(x) & np.isfinite(y)
+            x, y = x[finite], y[finite]
+            if not y.size:
+                guidance = (
+                    "La simulation ne contient aucune valeur finie à interpréter."
+                    if is_french else "The simulation has no finite values to interpret."
+                )
+            else:
+                tolerance = max(float(np.ptp(y)) * 1e-5, 1e-12)
+                delta = float(y[-1] - y[0])
+                if abs(delta) <= tolerance:
+                    trend = (
+                        "reste presque constante"
+                        if is_french else "is nearly constant"
+                    )
+                elif delta > 0:
+                    trend = "augmente" if is_french else "increases"
+                else:
+                    trend = "diminue" if is_french else "decreases"
+                if is_french:
+                    guidance = (
+                        f"Pour **{result.y_label}**, la valeur {trend} sur l'intervalle "
+                        f"{x[0]:.5g}–{x[-1]:.5g} : {y[0]:.5g} → {y[-1]:.5g} "
+                        f"(minimum {np.min(y):.5g}, maximum {np.max(y):.5g})."
+                    )
+                else:
+                    guidance = (
+                        f"**{result.y_label}** {trend} over {result.x_label} "
+                        f"{x[0]:.5g}–{x[-1]:.5g}: {y[0]:.5g} → {y[-1]:.5g} "
+                        f"(minimum {np.min(y):.5g}, maximum {np.max(y):.5g})."
+                    )
+                for name, values in result.series.items():
+                    values = np.asarray(values, dtype=float)
+                    values = values[np.isfinite(values)]
+                    if values.size:
+                        if is_french:
+                            guidance += (
+                                f" **{name} :** moyenne {np.mean(values):.5g} "
+                                f"(de {np.min(values):.5g} à {np.max(values):.5g})."
+                            )
+                        else:
+                            guidance += (
+                                f" **{name}:** mean {np.mean(values):.5g} "
+                                f"({np.min(values):.5g} to {np.max(values):.5g})."
+                            )
+                        break
+    elif is_french:
         guidance = (
-            "Change one parameter at a time to isolate its effect. Start from the "
-            "defaults, run the simulation, and compare the resulting curves and units."
-        )
-    elif any(word in lowered for word in ("equation", "model", "law")):
-        guidance = f"The model for this experiment is **{equation or 'not specified'}**."
-    elif any(word in lowered for word in ("graph", "plot", "result", "interpret")):
-        guidance = (
-            "Run the simulation to see its metrics, plots, and data-derived scientific "
-            "analysis. Compare the trends with the model equation."
+            "Changez un seul paramètre à la fois, puis comparez les courbes et les unités "
+            "pour isoler son effet."
         )
     else:
         guidance = (
-            "Tell me which quantity you want to investigate and what effect you expect. "
-            "I can suggest a parameter change, explain the model, or help interpret results."
+            "Change one parameter at a time, then compare the curves and units to isolate "
+            "its effect."
+        )
+
+    if is_french:
+        return (
+            f"**{experiment_name}**\n\n{guidance}\n\n"
+            f"Paramètres actuels : {formatted_parameters}"
         )
     return (
         f"**{experiment_name}**\n\n{guidance}\n\n"
-        f"Current parameters: {json.dumps(parameters, ensure_ascii=False)}"
+        f"Current parameters: {formatted_parameters}"
     )
 
 

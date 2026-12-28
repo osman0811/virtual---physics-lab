@@ -13,6 +13,7 @@ from experiments.registry import EXPERIMENTS
 from utils.analysis import analyze_result
 from utils.physics_assistant import (
     answer_with_api,
+    is_explanation_request,
     local_answer,
     synthesize_speech,
     transcribe_audio,
@@ -199,6 +200,21 @@ with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
 
+    model_col, experiment_col, results_col = st.columns(3)
+    response_type = None
+    if model_col.button(
+        "Explain the Model", key=f"assistant_model_{selected_key}_{lang}"
+    ):
+        response_type = "model"
+    elif experiment_col.button(
+        "Explain the Experiment", key=f"assistant_experiment_{selected_key}_{lang}"
+    ):
+        response_type = "experiment"
+    elif results_col.button(
+        "Interpret the Results", key=f"assistant_results_{selected_key}_{lang}"
+    ):
+        response_type = "results"
+
     with st.form(f"assistant_form_{selected_key}_{lang}", clear_on_submit=True):
         question = st.text_input(
             "Ask about configuring or running this experiment"
@@ -206,30 +222,44 @@ with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=
             else "Question sur le réglage ou la simulation"
         )
         submitted = st.form_submit_button("Ask / Demander", type="primary")
-    if submitted and question.strip():
-        history.append({"role": "user", "content": question.strip()})
+    if response_type or (submitted and question.strip()):
+        prompt = {
+            "model": "Explain the Model",
+            "experiment": "Explain the Experiment",
+            "results": "Interpret the Results",
+        }.get(response_type, question.strip())
+        history.append({"role": "user", "content": prompt})
         try:
-            cached_result = st.session_state.get("vplab_result")
-            equation = (
-                cached_result.equation
-                if st.session_state.get("vplab_experiment_key") == selected_key
-                else ""
+            current_result = experiment.simulate(params)
+            experiment_name = (
+                experiment.name_en if lang == "en" else experiment.name_fr
             )
-            if assistant_key:
+            description = (
+                experiment.description_en if lang == "en"
+                else experiment.description_fr
+            )
+            if (
+                assistant_key
+                and response_type is None
+                and not is_explanation_request(prompt)
+            ):
                 reply = answer_with_api(
-                    question.strip(),
-                    experiment.name_en if lang == "en" else experiment.name_fr,
-                    equation,
+                    prompt,
+                    experiment_name,
+                    current_result.equation,
                     params,
                     assistant_key,
                 )
             else:
                 reply = local_answer(
-                    question.strip(),
-                    experiment.name_en if lang == "en" else experiment.name_fr,
-                    equation,
+                    prompt,
+                    experiment_name,
+                    current_result.equation,
                     params,
                     lang,
+                    description,
+                    current_result,
+                    response_type,
                 )
             history.append({"role": "assistant", "content": reply})
         except (RuntimeError, ValueError, KeyError) as error:
@@ -435,6 +465,17 @@ if result is not None:
             title="Related physical quantities",
             colorway=colors or ["#2563eb"], hovermode="x unified",
         )
+        chart.update_traces(line=dict(width=3))
+        chart.update_xaxes(showgrid=True, gridcolor="#e2e8f0")
+        chart.update_yaxes(
+            showgrid=True, gridcolor="#e2e8f0", zerolinecolor="#94a3b8"
+        )
+        if selected_key == "ideal_gas" and "Produit PV (J)" in result.series:
+            pv_values = np.asarray(result.series["Produit PV (J)"], dtype=float)
+            chart.update_yaxes(
+                range=[0, float(np.nanmax(pv_values)) * 1.2],
+                fixedrange=True,
+            )
         st.plotly_chart(chart, width="stretch")
 
     st.subheader(tr["table"])

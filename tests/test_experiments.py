@@ -90,3 +90,44 @@ def test_local_assistant_gives_parameter_guidance_without_api_key():
     )
     assert "one parameter at a time" in answer
     assert "9.81" in answer
+
+
+def test_local_assistant_interprets_current_simulation_results():
+    from utils.physics_assistant import local_answer
+
+    experiment = REGISTRY["ideal_gas"]
+    params = {
+        "moles": 1, "temperature": 300, "volume_min": 0.1, "volume_max": 2,
+    }
+    result = experiment.simulate(params)
+    answer = local_answer(
+        "Interpret the Results",
+        experiment.name_en,
+        result.equation,
+        params,
+        result=result,
+        response_type="results",
+    )
+    assert "2494.3" in answer
+    assert "temperature = 300" in answer
+
+    model = local_answer(
+        "Explain the Model",
+        experiment.name_en,
+        result.equation,
+        params,
+        result=result,
+        response_type="model",
+    )
+    assert "Boyle's law" in model
+
+
+def test_local_assistant_recognizes_explanation_requests_in_english_and_arabic():
+    from utils.physics_assistant import is_explanation_request
+
+    for phrase in (
+        "explain", "describe", "overview", "summary", "summarize",
+        "ملخص", "اشرح", "لخص",
+    ):
+        assert is_explanation_request(phrase)
+    assert not is_explanation_request("explainable")
