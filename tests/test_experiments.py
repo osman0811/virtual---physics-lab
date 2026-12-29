@@ -60,6 +60,15 @@ def test_refraction_reports_total_internal_reflection():
         REGISTRY["refraction"].simulate({"n1": 1.5, "n2": 1, "angle": 60})
 
 
+def test_thin_lens_rejects_object_at_focal_plane_without_division_by_zero():
+    import pytest
+
+    with pytest.raises(ValueError, match="image is at infinity"):
+        REGISTRY["lenses"].simulate({
+            "focal": 0.3, "object": 0.3, "height": 0.1,
+        })
+
+
 def test_ideal_gas_isothermal_curve_has_constant_pv():
     result = REGISTRY["ideal_gas"].simulate({
         "moles": 1, "temperature": 300, "volume_min": 0.1, "volume_max": 2,

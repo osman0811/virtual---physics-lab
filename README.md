@@ -48,7 +48,7 @@ The laboratory includes 27 selectable modules:
 
 ## Interface
 
-- French and English experiment interface
+- Arabic, French, and English interface, including RTL layout for Arabic
 - Parameter sidebar
 - 2D Plotly charts
 - Interactive timeline
@@ -56,15 +56,20 @@ The laboratory includes 27 selectable modules:
 - Result metrics and data table
 - CSV download
 - PDF report download
+- French or English academic PDF reports with a plotted curve and simulation data
 - Safe custom expression parser (no `eval`)
 - Automatic scientific analysis of simulation behavior, equations, numerical results, and conclusions
-- Experiment-aware physics assistant with offline text guidance
-- Optional AI chat, recorded voice questions, and spoken replies using an API key from
-  the `OPENAI_API_KEY` environment variable or `.streamlit/secrets.toml` (never enter a key
-  in the app UI)
+- Experiment-aware local text assistant with offline explanations
+- Experiment-specific multiple-choice and numerical questions with automatic grading
+- Repeatable physics challenges at three difficulty levels with an optional timer
+- Side-by-side comparison of two simulations that vary exactly one parameter
+- Local SQLite storage for named student profiles, saved experiments, and quiz scores
 
-Voice transcription and AI-generated answers require network access and a configured
-OpenAI API key. Text assistant guidance remains available without one.
+Student profile names are local labels, not password-protected accounts. Saved data is
+stored in the ignored `data/vplab.sqlite3` file on the machine running Streamlit.
+The optional text-only OpenAI chat remains available when an API key is configured;
+local explanations and educational features do not require a key or internet access.
+Audio recording, transcription, and speech synthesis have been removed.
 
 ## Tests
 

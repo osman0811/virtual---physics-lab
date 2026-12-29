@@ -1,22 +1,47 @@
-import io
 import os
+import time
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from reportlab.lib.pagesizes import A4
-from reportlab.pdfgen import canvas
+import streamlit.components.v1 as components
 
 from experiments.registry import EXPERIMENTS
 from utils.analysis import analyze_result
+from utils.comparison import compare_experiment, explain_comparison
+from utils.education import (
+    check_answer,
+    explain_answer,
+    grade_questions,
+    make_challenge,
+    make_experiment_questions,
+)
 from utils.physics_assistant import (
     answer_with_api,
     is_explanation_request,
     local_answer,
-    synthesize_speech,
-    transcribe_audio,
+)
+from utils.localization import (
+    LANGUAGES,
+    experiment_category,
+    experiment_description,
+    experiment_name,
+    localize_result,
+    localized_error,
+    parameter_label,
+    ui_texts,
+)
+from utils.pdf_report import create_pdf_report
+from utils.storage import (
+    initialize_storage,
+    list_experiment_runs,
+    list_quiz_scores,
+    profile_progress,
+    result_from_record,
+    save_experiment_run,
+    save_quiz_score,
 )
 
 
@@ -26,6 +51,22 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+initialize_storage()
+pending_record = st.session_state.pop("vplab_pending_load", None)
+if pending_record:
+    loaded_key = pending_record["experiment_key"]
+    st.session_state["vplab_experiment"] = loaded_key
+    st.session_state["vplab_experiment_key"] = loaded_key
+    st.session_state["vplab_result"] = result_from_record(pending_record)
+    st.session_state["vplab_simulation_generation"] = (
+        st.session_state.get("vplab_simulation_generation", 0) + 1
+    )
+    for parameter_key, value in pending_record["parameters"].items():
+        if parameter_key == "formula":
+            st.session_state["vplab_custom_formula"] = value
+        else:
+            st.session_state[f"{loaded_key}_{parameter_key}"] = value
 
 st.markdown(
     """
@@ -51,45 +92,6 @@ div[data-testid="stButton"] > button[kind="primary"] {
 """,
     unsafe_allow_html=True,
 )
-
-texts = {
-    "fr": {
-        "title": "Laboratoire Virtuel de Physique",
-        "subtitle": "Explorez. Simulez. Découvrez.",
-        "select": "Choisir une expérience",
-        "params": "Paramètres",
-        "start": "Lancer la simulation",
-        "reset": "Réinitialiser",
-        "plot": "Graphique",
-        "table": "Table des valeurs",
-        "export": "Exporter",
-        "results": "Résultats",
-        "custom": "Équation personnalisée y = f(x)",
-        "csv": "Télécharger CSV",
-        "pdf": "Créer rapport PDF",
-        "speed": "Vitesse",
-        "timeline": "Progression",
-        "analysis": "Analyse scientifique automatique",
-    },
-    "en": {
-        "title": "Virtual Physics Laboratory",
-        "subtitle": "Explore. Simulate. Discover.",
-        "select": "Choose an experiment",
-        "params": "Parameters",
-        "start": "Run simulation",
-        "reset": "Reset",
-        "plot": "Graph",
-        "table": "Values table",
-        "export": "Export",
-        "results": "Results",
-        "custom": "Custom equation y = f(x)",
-        "csv": "Download CSV",
-        "pdf": "Create PDF report",
-        "speed": "Speed",
-        "timeline": "Progress",
-        "analysis": "Automatic scientific analysis",
-    },
-}
 
 
 def configured_api_key():
@@ -119,33 +121,92 @@ def series_color(name, index):
     return ["#ec4899", "#14b8a6", "#6366f1", "#64748b"][index % 4]
 
 
+def format_parameters(experiment, parameters, language):
+    labels = {
+        parameter.key: parameter_label(parameter, language, experiment.key)
+        for parameter in experiment.parameters
+    }
+    labels["formula"] = ui_texts(language)["custom"]
+    return ", ".join(
+        f"{labels.get(key, key)}={value}" for key, value in parameters.items()
+    )
+
+
 with st.sidebar:
     st.markdown("## 🔬 **VPLab**")
-    st.caption("Virtual Physics Laboratory")
-    language = st.radio("Language / Langue", ["FR", "EN"], horizontal=True)
-    lang = language.lower()
-    tr = texts[lang]
+    st.caption("VPLab")
+    language_before_selection = st.session_state.get("vplab_language", "fr")
+    lang = st.radio(
+        ui_texts(language_before_selection)["language"],
+        options=list(LANGUAGES),
+        format_func=lambda value: LANGUAGES[value],
+        horizontal=True,
+        key="vplab_language",
+    )
+    tr = ui_texts(lang)
+    experiment_by_key = {experiment.key: experiment for experiment in EXPERIMENTS}
+    profile_name = st.text_input(
+        tr["profile"], max_chars=64, key="vplab_profile"
+    )
+    st.caption(tr["profile_notice"])
+    if profile_name.strip():
+        saved_runs = list_experiment_runs(profile_name, limit=100)
+        progress_summary = profile_progress(profile_name)
+        st.caption(
+            f"{tr['saved_runs_count']}: {progress_summary['run_count']} · "
+            f"{tr['quiz_scores_count']}: {progress_summary['quiz_count']}"
+        )
+        if progress_summary["best_percent"] is not None:
+            st.caption(
+                f"{tr['best_score']}: "
+                f"{progress_summary['best_percent']:.1f}%"
+            )
+        if progress_summary["quiz_count"]:
+            st.caption(tr["achievement_first_quiz"])
+        if saved_runs:
+            run_labels = {
+                row["id"]: (
+                    f"{row['created_at'][:10]} · "
+                    f"{experiment_name(experiment_by_key[row['experiment_key']], lang)}"
+                )
+                for row in saved_runs
+                if row["experiment_key"] in experiment_by_key
+            }
+            if run_labels:
+                selected_run_id = st.selectbox(
+                    tr["history"],
+                    list(run_labels),
+                    format_func=lambda run_id: run_labels[run_id],
+                    key=f"saved_run_{profile_name.casefold()}",
+                )
+                if st.button(tr["load_run"], key="load_saved_run"):
+                    st.session_state["vplab_pending_load"] = next(
+                        row for row in saved_runs if row["id"] == selected_run_id
+                    )
+                    st.rerun()
     st.markdown("---")
     st.subheader(tr["select"])
-    experiment_by_key = {experiment.key: experiment for experiment in EXPERIMENTS}
     selected_key = st.selectbox(
         tr["select"],
         [experiment.key for experiment in EXPERIMENTS],
         format_func=lambda key: (
             f"{experiment_by_key[key].icon}  "
-            f"{experiment_by_key[key].category_fr if lang == 'fr' else experiment_by_key[key].category_en}"
-            f" · {experiment_by_key[key].name_fr if lang == 'fr' else experiment_by_key[key].name_en}"
+            f"{experiment_category(experiment_by_key[key], lang)}"
+            f" · {experiment_name(experiment_by_key[key], lang)}"
         ),
         label_visibility="collapsed",
+        key="vplab_experiment",
     )
     experiment = experiment_by_key[selected_key]
     st.markdown("---")
     st.subheader(tr["params"])
     params = {}
     if experiment.key == "custom":
-        params["formula"] = st.text_input(tr["custom"], "exp(-0.2*x)*cos(3*x)")
+        params["formula"] = st.text_input(
+            tr["custom"], "exp(-0.2*x)*cos(3*x)", key="vplab_custom_formula"
+        )
     for parameter in experiment.parameters:
-        label = parameter.label_fr if lang == "fr" else parameter.label_en
+        label = parameter_label(parameter, lang, experiment.key)
         minimum, maximum = parameter.minimum, parameter.maximum
         if minimum is not None and maximum is not None:
             widget_key = f"{selected_key}_{parameter.key}"
@@ -174,28 +235,51 @@ with st.sidebar:
         tr["speed"], options=[0.25, 0.5, 1.0, 2.0, 4.0], value=1.0
     )
 
+direction = "rtl" if lang == "ar" else "ltr"
+alignment = "right" if lang == "ar" else "left"
 st.markdown(
-    f'<div class="vplab-hero"><h1>🔬 {tr["title"]}</h1>'
-    f'<p>{tr["subtitle"]} &nbsp;·&nbsp; {experiment.icon} '
-    f'{experiment.name_fr if lang == "fr" else experiment.name_en}</p></div>',
+    f"""
+<style>
+.stApp, [data-testid="stSidebar"], [data-testid="stMain"] {{
+    direction: {direction};
+    text-align: {alignment};
+}}
+.stPlotlyChart {{ direction: ltr; }}
+</style>
+""",
     unsafe_allow_html=True,
 )
 
-with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=False):
+st.markdown(
+    f'<div class="vplab-hero"><h1>🔬 {tr["title"]}</h1>'
+    f'<p>{tr["subtitle"]} &nbsp;·&nbsp; {experiment.icon} '
+    f'{experiment_name(experiment, lang)}</p></div>',
+    unsafe_allow_html=True,
+)
+
+with st.expander(tr["lesson"], expanded=False):
+    st.markdown(f"**{tr['description']}**")
+    st.write(experiment_description(experiment, lang))
+    st.markdown(
+        f"**{tr['parameters_current']}:** "
+        f"{format_parameters(experiment, params, lang)}"
+    )
+    saved_result = st.session_state.get("vplab_result")
+    if st.session_state.get("vplab_experiment_key") == selected_key and saved_result:
+        st.markdown(f"**{tr['equation']}**")
+        st.latex(saved_result.equation)
+
+with st.expander(f"🤖 {tr['assistant']}", expanded=False):
     st.caption(
-        "Text help works locally. Optional voice transcription, spoken replies, and "
-        "AI chat use OPENAI_API_KEY from the environment or .streamlit/secrets.toml."
-        if lang == "en"
-        else
-        "L'assistance écrite fonctionne localement. La voix et les réponses IA utilisent "
-        "OPENAI_API_KEY depuis l'environnement ou .streamlit/secrets.toml."
+        "Local text help works offline. Optional text chat uses OPENAI_API_KEY."
+        if lang == "en" else
+        "L'aide écrite locale fonctionne hors ligne. Le chat distant est facultatif."
+        if lang == "fr" else
+        "تعمل المساعدة النصية محلياً دون اتصال. المحادثة الخارجية اختيارية."
     )
     assistant_key = configured_api_key()
     history_key = f"vplab_chat_{selected_key}_{lang}"
     history = st.session_state.setdefault(history_key, [])
-    voice_reply_key = f"vplab_voice_reply_{selected_key}"
-    if st.session_state.get(voice_reply_key):
-        st.audio(st.session_state[voice_reply_key], format="audio/mp3")
     for message in history:
         with st.chat_message(message["role"]):
             st.markdown(message["content"])
@@ -203,41 +287,32 @@ with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=
     model_col, experiment_col, results_col = st.columns(3)
     response_type = None
     if model_col.button(
-        "Explain the Model", key=f"assistant_model_{selected_key}_{lang}"
+        tr["explain_model"], key=f"assistant_model_{selected_key}_{lang}"
     ):
         response_type = "model"
     elif experiment_col.button(
-        "Explain the Experiment", key=f"assistant_experiment_{selected_key}_{lang}"
+        tr["explain_experiment"], key=f"assistant_experiment_{selected_key}_{lang}"
     ):
         response_type = "experiment"
     elif results_col.button(
-        "Interpret the Results", key=f"assistant_results_{selected_key}_{lang}"
+        tr["interpret_results"], key=f"assistant_results_{selected_key}_{lang}"
     ):
         response_type = "results"
 
     with st.form(f"assistant_form_{selected_key}_{lang}", clear_on_submit=True):
-        question = st.text_input(
-            "Ask about configuring or running this experiment"
-            if lang == "en"
-            else "Question sur le réglage ou la simulation"
-        )
-        submitted = st.form_submit_button("Ask / Demander", type="primary")
+        question = st.text_input(tr["assistant_question"])
+        submitted = st.form_submit_button(tr["ask"], type="primary")
     if response_type or (submitted and question.strip()):
         prompt = {
-            "model": "Explain the Model",
-            "experiment": "Explain the Experiment",
-            "results": "Interpret the Results",
+            "model": tr["explain_model"],
+            "experiment": tr["explain_experiment"],
+            "results": tr["interpret_results"],
         }.get(response_type, question.strip())
         history.append({"role": "user", "content": prompt})
         try:
             current_result = experiment.simulate(params)
-            experiment_name = (
-                experiment.name_en if lang == "en" else experiment.name_fr
-            )
-            description = (
-                experiment.description_en if lang == "en"
-                else experiment.description_fr
-            )
+            current_name = experiment_name(experiment, lang)
+            description = experiment_description(experiment, lang)
             if (
                 assistant_key
                 and response_type is None
@@ -245,15 +320,16 @@ with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=
             ):
                 reply = answer_with_api(
                     prompt,
-                    experiment_name,
+                    current_name,
                     current_result.equation,
                     params,
                     assistant_key,
+                    lang,
                 )
             else:
                 reply = local_answer(
                     prompt,
-                    experiment_name,
+                    current_name,
                     current_result.equation,
                     params,
                     lang,
@@ -263,48 +339,10 @@ with st.expander("🤖 AI Physics Assistant · Assistant de physique", expanded=
                 )
             history.append({"role": "assistant", "content": reply})
         except (RuntimeError, ValueError, KeyError) as error:
-            st.error(f"Assistant request failed: {error}")
+            st.error(
+                f"{tr['assistant_error']}: {localized_error(error, lang)}"
+            )
         st.rerun()
-
-    if hasattr(st, "audio_input"):
-        recorded_audio = st.audio_input(
-            "Record a question" if lang == "en" else "Enregistrer une question",
-            key=f"vplab_audio_{selected_key}_{lang}",
-        )
-        if recorded_audio and st.button(
-            "Transcribe and ask" if lang == "en" else "Transcrire et demander",
-            key=f"vplab_audio_submit_{selected_key}_{lang}",
-        ):
-            if not assistant_key:
-                st.warning(
-                    "Set OPENAI_API_KEY to enable voice transcription."
-                    if lang == "en"
-                    else "Définissez OPENAI_API_KEY pour activer la transcription vocale."
-                )
-            else:
-                try:
-                    transcript = transcribe_audio(
-                        recorded_audio.getvalue(), "question.wav", assistant_key
-                    )
-                    history.append({"role": "user", "content": transcript})
-                    reply = answer_with_api(
-                        transcript,
-                        experiment.name_en if lang == "en" else experiment.name_fr,
-                        (
-                            st.session_state["vplab_result"].equation
-                            if st.session_state.get("vplab_experiment_key") == selected_key
-                            else ""
-                        ),
-                        params,
-                        assistant_key,
-                    )
-                    history.append({"role": "assistant", "content": reply})
-                    st.session_state[voice_reply_key] = synthesize_speech(
-                        reply, assistant_key
-                    )
-                    st.rerun()
-                except (RuntimeError, ValueError, KeyError) as error:
-                    st.error(f"Voice assistant request failed: {error}")
 
 col_start, col_reset = st.columns([3, 1])
 with col_start:
@@ -320,44 +358,54 @@ if start:
         st.session_state["vplab_result"] = experiment.simulate(params)
         st.session_state["vplab_experiment_key"] = selected_key
         st.session_state["vplab_progress"] = 0
+        st.session_state["vplab_simulation_generation"] = (
+            st.session_state.get("vplab_simulation_generation", 0) + 1
+        )
     except (ValueError, RuntimeError, FloatingPointError, TypeError) as error:
-        st.error(f"Simulation failed: {error}")
+        st.error(
+            f"{tr['simulation_error']}: {localized_error(error, lang)}"
+        )
 
 result = st.session_state.get("vplab_result")
 if st.session_state.get("vplab_experiment_key") != selected_key:
     result = None
 if result is not None:
+    display_result = localize_result(result, experiment, lang)
     x = np.asarray(result.x, dtype=float)
     y = np.asarray(result.y, dtype=float)
-    df = pd.DataFrame({"x": x, "y": y})
-    for name, values in result.series.items():
+    df = pd.DataFrame({
+        display_result.x_label: x,
+        display_result.y_label: y,
+    })
+    for name, values in display_result.series.items():
         values = np.asarray(values)
         if values.size == x.size:
             df[name] = values
 
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Points" if lang == "en" else "Points", len(x))
-    c2.metric("Maximum" if lang == "en" else "Maximum", f"{np.nanmax(y):.5g}")
-    c3.metric("Minimum" if lang == "en" else "Minimum", f"{np.nanmin(y):.5g}")
-    c4.metric("Mean" if lang == "en" else "Moyenne", f"{np.nanmean(y):.5g}")
+    c1.metric(tr["points"], len(x))
+    c2.metric(tr["maximum"], f"{np.nanmax(y):.5g}")
+    c3.metric(tr["minimum"], f"{np.nanmin(y):.5g}")
+    c4.metric(tr["mean"], f"{np.nanmean(y):.5g}")
 
     st.subheader(tr["analysis"])
     try:
-        st.markdown(analyze_result(result, lang))
+        st.markdown(analyze_result(display_result, lang))
     except ValueError as error:
-        st.warning(f"Analysis unavailable: {error}")
+        st.warning(f"{tr['analysis_error']}: {error}")
 
     main = go.Figure()
     main.add_trace(
         go.Scatter(
-            x=x, y=y, mode="lines", name=result.title,
+            x=x, y=y, mode="lines", name=display_result.title,
             line=dict(color="#2563eb", width=3),
             fill="tozeroy", fillcolor="rgba(37,99,235,0.08)",
         )
     )
     main.update_layout(
         template="plotly_white", height=470,
-        title=result.title, xaxis_title=result.x_label, yaxis_title=result.y_label,
+        title=display_result.title, xaxis_title=display_result.x_label,
+        yaxis_title=display_result.y_label,
         margin=dict(l=20, r=20, t=60, b=20), legend=dict(orientation="h"),
         colorway=["#2563eb", "#f97316", "#10b981", "#8b5cf6", "#ec4899", "#0891b2"],
         hovermode="x unified",
@@ -368,13 +416,14 @@ if result is not None:
         st.subheader(tr["plot"])
         st.plotly_chart(main, width="stretch")
     with equation_col:
-        st.subheader("Modèle" if lang == "fr" else "Model")
+        st.subheader(tr["model"])
         st.latex(
-            result.equation.replace(" ", "\\ ").replace("×", "*").replace("²", "^2")
-            if "\\" in result.equation or "^" in result.equation
-            else result.equation
+            display_result.equation.replace(" ", "\\ ").replace("×", "*").replace("²", "^2")
+            if "\\" in display_result.equation or "^" in display_result.equation
+            else display_result.equation
         )
-        st.info(result.notes)
+        if display_result.notes:
+            st.info(display_result.notes)
 
     st.subheader(tr["timeline"])
     progress = st.slider(
@@ -388,11 +437,11 @@ if result is not None:
         animation = go.Figure(
             data=[
                 go.Scatter(
-                    x=x, y=y, mode="lines", name="Trajectory",
+                    x=x, y=y, mode="lines", name=tr["animation"],
                     line=dict(color="#2563eb", width=3),
                 ),
                 go.Scatter(
-                    x=[x[index]], y=[y[index]], mode="markers", name="Object",
+                    x=[x[index]], y=[y[index]], mode="markers", name=experiment_name(experiment, lang),
                     marker=dict(size=17, color="#f97316", line=dict(width=2, color="white")),
                 ),
             ]
@@ -411,7 +460,7 @@ if result is not None:
                 "type": "buttons",
                 "buttons": [
                     {
-                        "label": "Play",
+                        "label": "تشغيل" if lang == "ar" else "Lire" if lang == "fr" else "Play",
                         "method": "animate",
                         "args": [None, {
                             "frame": {"duration": max(20, int(50 / simulation_speed)),
@@ -420,7 +469,7 @@ if result is not None:
                         }],
                     },
                     {
-                        "label": "Pause",
+                        "label": "إيقاف مؤقت" if lang == "ar" else "Pause",
                         "method": "animate",
                         "args": [[None], {
                             "mode": "immediate",
@@ -434,21 +483,17 @@ if result is not None:
         )
         animation.update_layout(
             template="plotly_white", height=390,
-            title="Interactive simulation", xaxis_title=result.x_label,
-            yaxis_title=result.y_label, hovermode="closest",
+            title=tr["animation"], xaxis_title=display_result.x_label,
+            yaxis_title=display_result.y_label, hovermode="closest",
             margin=dict(l=20, r=20, t=70, b=20),
         )
         st.plotly_chart(animation, width="stretch")
-        st.caption(
-            "Use Play/Pause on the animation or the timeline slider."
-            if lang == "en"
-            else "Utilisez les commandes Play/Pause ou le curseur temporel."
-        )
+        st.caption(tr["play_help"])
 
     if result.series:
         chart = go.Figure()
         colors = []
-        for i, (name, values) in enumerate(result.series.items()):
+        for i, (name, values) in enumerate(display_result.series.items()):
             values = np.asarray(values)
             if values.size == len(x):
                 color = series_color(name, i)
@@ -461,8 +506,8 @@ if result is not None:
                 )
         chart.update_layout(
             template="plotly_white", height=380,
-            xaxis_title=result.x_label,
-            title="Related physical quantities",
+            xaxis_title=display_result.x_label,
+            title=tr["related"],
             colorway=colors or ["#2563eb"], hovermode="x unified",
         )
         chart.update_traces(line=dict(width=3))
@@ -481,33 +526,418 @@ if result is not None:
     st.subheader(tr["table"])
     st.dataframe(df, width="stretch", height=320)
 
+    questions = make_experiment_questions(
+        experiment, result, lang, "easy", params
+    )
+    generation = st.session_state.get("vplab_simulation_generation", 0)
+    practice_result_key = (
+        f"experiment_quiz_result_{selected_key}_{generation}"
+    )
+    with st.expander(tr["questions"], expanded=False):
+        practice_answers = {}
+        with st.form(f"experiment_quiz_{selected_key}_{generation}_{lang}"):
+            for question in questions:
+                st.markdown(f"**{question['prompt']}**")
+                answer_key = (
+                    f"experiment_answer_{selected_key}_{generation}_"
+                    f"{question['id']}_{lang}"
+                )
+                if question["kind"] == "multiple_choice":
+                    practice_answers[question["id"]] = st.radio(
+                        tr["question_mc"],
+                        question["choices"],
+                        key=answer_key,
+                        label_visibility="collapsed",
+                    )
+                else:
+                    practice_answers[question["id"]] = st.number_input(
+                        tr["your_answer"],
+                        value=0.0,
+                        key=answer_key,
+                    )
+            practice_submitted = st.form_submit_button(
+                tr["submit_answers"], type="primary"
+            )
+        if practice_submitted:
+            score, _ = grade_questions(questions, practice_answers, lang)
+            st.session_state[practice_result_key] = {
+                "answers": practice_answers,
+                "score": score,
+                "saved": False,
+            }
+            if profile_name.strip():
+                try:
+                    save_quiz_score(
+                        profile_name, selected_key, "experiment-easy",
+                        score, len(questions),
+                    )
+                    st.session_state[practice_result_key]["saved"] = True
+                except (ValueError, OSError) as error:
+                    st.error(f"{tr['save_error']}: {localized_error(error, lang)}")
+        practice_outcome = st.session_state.get(practice_result_key)
+        if practice_outcome:
+            practice_percent = practice_outcome["score"] / len(questions)
+            st.metric(
+                tr["score"],
+                f"{practice_outcome['score']}/{len(questions)} "
+                f"({practice_percent:.0%})",
+            )
+            _, feedback_items = grade_questions(
+                questions, practice_outcome["answers"], lang
+            )
+            for question, feedback in zip(questions, feedback_items):
+                verdict = tr["correct"] if feedback["correct"] else tr["incorrect"]
+                st.markdown(f"**{verdict}** — {feedback['explanation']}")
+            if not practice_outcome["saved"]:
+                st.info(tr["profile_required"])
+
+    with st.expander(tr["compare"], expanded=False):
+        comparable_parameters = [
+            parameter for parameter in experiment.parameters
+            if parameter.minimum is not None
+            and parameter.maximum is not None
+            and parameter.key in params
+            and isinstance(params[parameter.key], (int, float))
+        ]
+        if comparable_parameters:
+            selected_parameter = st.selectbox(
+                tr["choose_parameter"],
+                comparable_parameters,
+                format_func=lambda parameter: parameter_label(
+                    parameter, lang, experiment.key
+                ),
+                key=f"compare_parameter_{selected_key}",
+            )
+            comparison_value = st.number_input(
+                tr["comparison_value"],
+                min_value=float(selected_parameter.minimum),
+                max_value=float(selected_parameter.maximum),
+                value=float(params[selected_parameter.key]),
+                step=float(selected_parameter.step),
+                key=(
+                    f"compare_value_{selected_key}_{selected_parameter.key}"
+                ),
+            )
+            if st.button(
+                tr["run_comparison"], key=f"run_compare_{selected_key}"
+            ):
+                try:
+                    comparison = compare_experiment(
+                        experiment, params, selected_parameter.key, comparison_value
+                    )
+                    st.session_state["vplab_comparison"] = {
+                        "experiment_key": selected_key,
+                        "parameters": dict(params),
+                        "comparison": comparison,
+                    }
+                except (ValueError, RuntimeError, FloatingPointError, TypeError) as error:
+                    st.error(
+                        f"{tr['comparison_error']}: {localized_error(error, lang)}"
+                    )
+            comparison_state = st.session_state.get("vplab_comparison")
+            if (
+                comparison_state
+                and comparison_state["experiment_key"] == selected_key
+                and comparison_state["parameters"] == params
+            ):
+                comparison = comparison_state["comparison"]
+                original_result = localize_result(
+                    comparison["original_result"], experiment, lang
+                )
+                modified_result = localize_result(
+                    comparison["modified_result"], experiment, lang
+                )
+                original_col, modified_col = st.columns(2)
+                for column, comparison_result, label, color in (
+                    (
+                        original_col, original_result, tr["original"], "#2563eb"
+                    ),
+                    (
+                        modified_col, modified_result, tr["modified"], "#f97316"
+                    ),
+                ):
+                    with column:
+                        st.plotly_chart(
+                            go.Figure(
+                                data=[
+                                    go.Scatter(
+                                        x=comparison_result.x,
+                                        y=comparison_result.y,
+                                        mode="lines",
+                                        name=label,
+                                        line=dict(color=color, width=3),
+                                    )
+                                ],
+                                layout=go.Layout(
+                                    template="plotly_white",
+                                    title=f"{experiment_name(experiment, lang)} · {label}",
+                                    xaxis_title=comparison_result.x_label,
+                                    yaxis_title=comparison_result.y_label,
+                                    height=340,
+                                ),
+                            ),
+                            width="stretch",
+                        )
+                        finite_values = np.asarray(
+                            comparison_result.y, dtype=float
+                        )
+                        finite_values = finite_values[
+                            np.isfinite(finite_values)
+                        ]
+                        if finite_values.size:
+                            st.metric(
+                                f"{tr['final_value']} · {comparison_result.y_label}",
+                                f"{finite_values[-1]:.5g}",
+                            )
+                            st.caption(
+                                f"{tr['minimum']}: {np.min(finite_values):.5g} · "
+                                f"{tr['maximum']}: {np.max(finite_values):.5g}"
+                            )
+                parameter_text = parameter_label(
+                    selected_parameter, lang, experiment.key
+                )
+                st.markdown(
+                    explain_comparison(comparison, parameter_text, lang)
+                )
+        else:
+            st.info(tr["no_comparison"])
+
+    if st.button(tr["saved"], key=f"save_run_{selected_key}"):
+        if not profile_name.strip():
+            st.error(tr["profile_required"])
+        else:
+            try:
+                save_experiment_run(
+                    profile_name,
+                    selected_key,
+                    params,
+                    result,
+                    lang,
+                )
+                st.success(tr["save_success"])
+            except (ValueError, TypeError, OSError) as error:
+                st.error(f"{tr['save_error']}: {localized_error(error, lang)}")
+
     st.subheader(tr["export"])
     csv_bytes = df.to_csv(index=False).encode("utf-8-sig")
-    left, right = st.columns(2)
-    with left:
-        st.download_button(tr["csv"], csv_bytes, "vplab_results.csv", "text/csv")
-    with right:
-        buffer = io.BytesIO()
-        pdf = canvas.Canvas(buffer, pagesize=A4)
-        pdf.setTitle("VPLab Report")
-        pdf.drawString(50, 800, "VPLab – Virtual Physics Laboratory")
-        pdf.drawString(50, 780, result.title)
-        pdf.drawString(50, 760, result.equation)
-        pdf.drawString(
-            50, 740,
-            f"Points: {len(x)}  Min: {np.nanmin(y):.5g}  Max: {np.nanmax(y):.5g}",
+    st.download_button(tr["csv"], csv_bytes, "vplab_results.csv", "text/csv")
+    report_language = st.selectbox(
+        tr["report_language"],
+        options=["fr", "en"],
+        index=0 if lang == "fr" else 1,
+        format_func=lambda value: (
+            tr["report_fr"] if value == "fr" else tr["report_en"]
+        ),
+        key="vplab_report_language",
+    )
+    try:
+        pdf_bytes = create_pdf_report(
+            experiment, params, result, report_language, profile_name
         )
-        pdf.setFont("Helvetica", 9)
-        y_pos = 710
-        for row in df.head(40).itertuples(index=False):
-            pdf.drawString(50, y_pos, " | ".join(f"{value:.5g}" for value in row))
-            y_pos -= 14
-            if y_pos < 50:
-                break
-        pdf.save()
         st.download_button(
-            tr["pdf"], buffer.getvalue(), "vplab_report.pdf", "application/pdf"
+            tr["download_report"],
+            pdf_bytes,
+            f"vplab_report_{report_language}.pdf",
+            "application/pdf",
         )
+    except (ValueError, TypeError, OSError) as error:
+        st.error(f"{tr['export']}: {localized_error(error, lang)}")
 else:
-    description = experiment.description_fr if lang == "fr" else experiment.description_en
+    description = experiment_description(experiment, lang)
     st.info(description)
+
+with st.expander(tr["quiz"], expanded=False):
+    difficulty = st.selectbox(
+        tr["difficulty"],
+        ["easy", "medium", "advanced"],
+        format_func=lambda value: tr[value],
+        key="challenge_difficulty",
+    )
+    time_limit_minutes = st.slider(
+        tr["time_limit"], min_value=0, max_value=30, value=0, step=1,
+        key="challenge_time_limit",
+    )
+    if st.button(tr["start_quiz"], type="primary", key="start_challenge"):
+        try:
+            challenge_questions = make_challenge(EXPERIMENTS, difficulty, lang)
+            challenge_id = st.session_state.get("vplab_challenge_id", 0) + 1
+            st.session_state["vplab_challenge_id"] = challenge_id
+            st.session_state["vplab_challenge"] = {
+                "questions": challenge_questions,
+                "experiment_keys": list(dict.fromkeys(
+                    question["experiment_key"] for question in challenge_questions
+                )),
+                "difficulty": difficulty,
+                "time_limit": time_limit_minutes * 60,
+                "started_at": time.time(),
+                "language": lang,
+                "id": challenge_id,
+            }
+            st.session_state.pop("vplab_challenge_result", None)
+        except (ValueError, RuntimeError, FloatingPointError, TypeError) as error:
+            st.error(
+                f"{tr['simulation_error']}: {localized_error(error, lang)}"
+            )
+
+    challenge = st.session_state.get("vplab_challenge")
+    if challenge:
+        if challenge["language"] != lang:
+            selected_experiments = [
+                experiment_by_key[key]
+                for key in challenge["experiment_keys"]
+                if key in experiment_by_key
+            ]
+            challenge["questions"] = make_challenge(
+                selected_experiments, challenge["difficulty"], lang
+            )
+            challenge["language"] = lang
+        challenge_questions = challenge["questions"]
+        if challenge["time_limit"]:
+            remaining = max(
+                0,
+                int(challenge["time_limit"] - (time.time() - challenge["started_at"])),
+            )
+            components.html(
+                f"""
+                <div dir="{direction}" style="font:600 16px sans-serif;">
+                  {tr['time_remaining']}: <span id="vplab-countdown"></span>
+                </div>
+                <script>
+                  let remainingSeconds = {remaining};
+                  const timer = document.getElementById("vplab-countdown");
+                  function updateTimer() {{
+                    const minutes = Math.floor(remainingSeconds / 60);
+                    const seconds = remainingSeconds % 60;
+                    timer.textContent = `${{minutes}}:${{String(seconds).padStart(2, "0")}}`;
+                    if (remainingSeconds > 0) remainingSeconds -= 1;
+                  }}
+                  updateTimer();
+                  setInterval(updateTimer, 1000);
+                </script>
+                """,
+                height=44,
+            )
+
+        with st.form(f"challenge_form_{challenge['id']}"):
+            challenge_answers = {}
+            for index, question in enumerate(challenge_questions, start=1):
+                st.markdown(
+                    f"**{index}. {question['experiment_name']}**  \n"
+                    f"{question['prompt']}"
+                )
+                answer_key = (
+                    f"challenge_{challenge['id']}_{question['id']}_{lang}"
+                )
+                if question["kind"] == "multiple_choice":
+                    challenge_answers[question["id"]] = st.radio(
+                        tr["question_mc"],
+                        question["choices"],
+                        key=answer_key,
+                        label_visibility="collapsed",
+                    )
+                else:
+                    challenge_answers[question["id"]] = st.number_input(
+                        tr["your_answer"], value=0.0, key=answer_key,
+                    )
+            challenge_submitted = st.form_submit_button(
+                tr["submit_answers"], type="primary"
+            )
+
+        if challenge_submitted:
+            score, _ = grade_questions(
+                challenge_questions, challenge_answers, lang
+            )
+            timed_out = bool(
+                challenge["time_limit"]
+                and time.time() - challenge["started_at"] > challenge["time_limit"]
+            )
+            if timed_out:
+                score = 0
+            challenge_result = {
+                "answers": challenge_answers,
+                "score": score,
+                "timed_out": timed_out,
+                "saved": False,
+            }
+            if profile_name.strip():
+                try:
+                    save_quiz_score(
+                        profile_name,
+                        None,
+                        challenge["difficulty"],
+                        score,
+                        len(challenge_questions),
+                    )
+                    challenge_result["saved"] = True
+                except (ValueError, OSError) as error:
+                    st.error(f"{tr['save_error']}: {localized_error(error, lang)}")
+            st.session_state["vplab_challenge_result"] = challenge_result
+
+        challenge_result = st.session_state.get("vplab_challenge_result")
+        if challenge_result:
+            st.subheader(tr["challenge_summary"])
+            challenge_percent = (
+                challenge_result["score"] / len(challenge_questions)
+            )
+            st.metric(
+                tr["score"],
+                f"{challenge_result['score']}/{len(challenge_questions)} "
+                f"({challenge_percent:.0%})",
+            )
+            if challenge_result["timed_out"]:
+                st.warning(tr["timed_out"])
+            for question in challenge_questions:
+                answer = challenge_result["answers"].get(question["id"])
+                correct = (
+                    False
+                    if challenge_result["timed_out"]
+                    else check_answer(question, answer)
+                )
+                verdict = tr["correct"] if correct else tr["incorrect"]
+                st.markdown(
+                    f"**{question['experiment_name']} — {verdict}**  \n"
+                    f"{explain_answer(question, correct, lang)}"
+                )
+            if not challenge_result["saved"]:
+                st.info(tr["profile_required"])
+
+if profile_name.strip():
+    with st.expander(tr["history"], expanded=False):
+        stored_runs = list_experiment_runs(profile_name, limit=20)
+        if stored_runs:
+            run_rows = [
+                {
+                    tr["date"]: row["created_at"][:10],
+                    tr["select"]: experiment_name(
+                        experiment_by_key[row["experiment_key"]], lang
+                    ),
+                    tr["parameters_current"]: format_parameters(
+                        experiment_by_key[row["experiment_key"]],
+                        row["parameters"],
+                        lang,
+                    ),
+                }
+                for row in stored_runs
+                if row["experiment_key"] in experiment_by_key
+            ]
+            st.subheader(tr["experiment_history"])
+            st.dataframe(pd.DataFrame(run_rows), width="stretch", hide_index=True)
+        else:
+            st.info(tr["no_history"])
+        stored_scores = list_quiz_scores(profile_name, limit=20)
+        st.subheader(tr["quiz_history"])
+        if stored_scores:
+            score_rows = [
+                {
+                    tr["date"]: row["created_at"][:10],
+                    tr["difficulty"]: tr.get(
+                        row["difficulty"].replace("experiment-", ""),
+                        row["difficulty"],
+                    ),
+                    tr["score"]: f"{row['score']}/{row['total']}",
+                }
+                for row in stored_scores
+            ]
+            st.dataframe(pd.DataFrame(score_rows), width="stretch", hide_index=True)
+        else:
+            st.info(tr["no_history"])

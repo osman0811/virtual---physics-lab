@@ -2,7 +2,6 @@ import json
 import re
 import urllib.error
 import urllib.request
-import uuid
 
 import numpy as np
 
@@ -10,7 +9,8 @@ import numpy as np
 API_URL = "https://api.openai.com/v1"
 EXPLANATION_TERMS = (
     "explain", "describe", "overview", "summary", "summarize",
-    "ملخص", "اشرح", "لخص",
+    "ملخص", "اشرح", "لخص", "اشرح النموذج", "اشرح التجربة",
+    "تفسير النتائج", "فسر النتائج",
 )
 
 
@@ -40,7 +40,12 @@ def _request(url, api_key, body, content_type="application/json"):
         raise RuntimeError("Could not reach the physics assistant service.") from error
 
 
-def answer_with_api(question, experiment_name, equation, parameters, api_key):
+def answer_with_api(
+    question, experiment_name, equation, parameters, api_key, lang="en"
+):
+    response_language = {"en": "English", "fr": "French", "ar": "Arabic"}.get(
+        lang, "English"
+    )
     context = (
         f"Experiment: {experiment_name}\nModel: {equation}\n"
         f"Current parameters: {json.dumps(parameters, ensure_ascii=False)}"
@@ -54,7 +59,7 @@ def answer_with_api(question, experiment_name, equation, parameters, api_key):
                     "You are a careful physics-lab tutor. Help configure and interpret "
                     "simulations using the supplied experiment context. Explain relevant "
                     "equations and units, state assumptions, and never claim to have run a "
-                    "simulation unless results are supplied."
+                    f"simulation unless results are supplied. Answer in {response_language}."
                 ),
             },
             {"role": "user", "content": f"{context}\n\nQuestion: {question}"},
@@ -83,15 +88,22 @@ def local_answer(
     """Generate concise, experiment-aware teaching responses offline."""
     lowered = question.casefold()
     is_french = lang == "fr"
+    is_arabic = lang == "ar"
     if response_type is None:
         if any(
             word in lowered
-            for word in ("model", "equation", "assumption", "modèle", "équation")
+            for word in (
+                "model", "equation", "assumption", "modèle", "équation",
+                "النموذج", "المعادلة",
+            )
         ):
             response_type = "model"
         elif any(
             word in lowered
-            for word in ("result", "résultat", "resultat", "interpret", "graph")
+            for word in (
+                "result", "résultat", "resultat", "interpret", "graph",
+                "النتائج", "فسر",
+            )
         ):
             response_type = "results"
         elif is_explanation_request(question):
@@ -101,17 +113,29 @@ def local_answer(
 
     formatted_parameters = ", ".join(
         f"{name} = {value}" for name, value in parameters.items()
-    ) or ("non spécifiés" if is_french else "not specified")
+    ) or (
+        "غير محددة" if is_arabic else
+        "non spécifiés" if is_french else
+        "not specified"
+    )
     model_equation = equation or (
-        "non spécifiée" if is_french else "not specified"
+        "غير محددة" if is_arabic else
+        "non spécifiée" if is_french else
+        "not specified"
     )
     is_ideal_gas = any(
         name in experiment_name.casefold()
         for name in ("ideal gas", "gaz parfait")
-    )
+    ) or "pv = nrt" in model_equation.casefold()
 
     if response_type == "model":
-        if is_ideal_gas and is_french:
+        if is_ideal_gas and is_arabic:
+            guidance = (
+                "**النموذج:** PV = nRT؛ عند ثبوت n وT يكون P = nRT/V ويبقى PV ثابتاً "
+                "(قانون بويل). الافتراضات: غاز مثالي، تحول متساوي الحرارة، وكمية مادة ثابتة؛ "
+                "يُهمل حجم الجزيئات والتآثر بينها."
+            )
+        elif is_ideal_gas and is_french:
             guidance = (
                 "**Modèle :** PV = nRT; à n et T constants, P = nRT/V et PV reste "
                 "constant (loi de Boyle). Hypothèses : gaz idéal, transformation "
@@ -123,6 +147,11 @@ def local_answer(
                 "**Model:** PV = nRT; at fixed n and T, P = nRT/V and PV remains "
                 "constant (Boyle's law). Assumptions: ideal gas, isothermal process, "
                 "fixed amount of gas, and negligible molecular volume and interactions."
+            )
+        elif is_arabic:
+            guidance = (
+                f"**النموذج:** {model_equation}. تُثبّت المعلمات المدخلة أثناء الحساب، "
+                "وتُهمل التأثيرات غير الممثلة في المعادلة."
             )
         elif is_french:
             guidance = (
@@ -136,10 +165,18 @@ def local_answer(
             )
     elif response_type == "experiment":
         purpose = description or (
+            "دراسة العلاقات الفيزيائية التي يصفها النموذج."
+            if is_arabic else
             "Étudier les relations physiques décrites par le modèle."
-            if is_french else "Study the physical relationships represented by the model."
+            if is_french else
+            "Study the physical relationships represented by the model."
         )
-        if is_french:
+        if is_arabic:
+            guidance = (
+                f"**الهدف:** {purpose} **المبدأ:** تربط المعادلة {model_equation} "
+                "الكميات الفيزيائية؛ غيّر المدخلات لملاحظة هذه العلاقة."
+            )
+        elif is_french:
             guidance = (
                 f"**But :** {purpose} **Principe :** les grandeurs sont reliées par "
                 f"{model_equation}; modifiez les paramètres pour observer cette relation."
@@ -152,6 +189,8 @@ def local_answer(
     elif response_type == "results":
         if result is None:
             guidance = (
+                "شغّل المحاكاة للحصول على القيم المحسوبة."
+                if is_arabic else
                 "Lancez la simulation pour obtenir les valeurs calculées."
                 if is_french else "Run the simulation to obtain calculated values."
             )
@@ -162,6 +201,8 @@ def local_answer(
             x, y = x[finite], y[finite]
             if not y.size:
                 guidance = (
+                    "لا تحتوي المحاكاة على قيم منتهية يمكن تفسيرها."
+                    if is_arabic else
                     "La simulation ne contient aucune valeur finie à interpréter."
                     if is_french else "The simulation has no finite values to interpret."
                 )
@@ -170,14 +211,22 @@ def local_answer(
                 delta = float(y[-1] - y[0])
                 if abs(delta) <= tolerance:
                     trend = (
+                        "تبقى شبه ثابتة"
+                        if is_arabic else
                         "reste presque constante"
                         if is_french else "is nearly constant"
                     )
                 elif delta > 0:
-                    trend = "augmente" if is_french else "increases"
+                    trend = "تزداد" if is_arabic else "augmente" if is_french else "increases"
                 else:
-                    trend = "diminue" if is_french else "decreases"
-                if is_french:
+                    trend = "تتناقص" if is_arabic else "diminue" if is_french else "decreases"
+                if is_arabic:
+                    guidance = (
+                        f"**{result.y_label}** {trend} عبر {result.x_label} "
+                        f"من {x[0]:.5g} إلى {x[-1]:.5g}: {y[0]:.5g} ← {y[-1]:.5g} "
+                        f"(القيمة الصغرى {np.min(y):.5g}، والعظمى {np.max(y):.5g})."
+                    )
+                elif is_french:
                     guidance = (
                         f"Pour **{result.y_label}**, la valeur {trend} sur l'intervalle "
                         f"{x[0]:.5g}–{x[-1]:.5g} : {y[0]:.5g} → {y[-1]:.5g} "
@@ -193,7 +242,12 @@ def local_answer(
                     values = np.asarray(values, dtype=float)
                     values = values[np.isfinite(values)]
                     if values.size:
-                        if is_french:
+                        if is_arabic:
+                            guidance += (
+                                f" **{name}:** المتوسط {np.mean(values):.5g} "
+                                f"(من {np.min(values):.5g} إلى {np.max(values):.5g})."
+                            )
+                        elif is_french:
                             guidance += (
                                 f" **{name} :** moyenne {np.mean(values):.5g} "
                                 f"(de {np.min(values):.5g} à {np.max(values):.5g})."
@@ -204,6 +258,11 @@ def local_answer(
                                 f"({np.min(values):.5g} to {np.max(values):.5g})."
                             )
                         break
+    elif is_arabic:
+        guidance = (
+            "غيّر قيمة معلمة واحدة في كل مرة، ثم قارن المنحنيات والوحدات "
+            "لتحديد أثرها."
+        )
     elif is_french:
         guidance = (
             "Changez un seul paramètre à la fois, puis comparez les courbes et les unités "
@@ -215,6 +274,11 @@ def local_answer(
             "its effect."
         )
 
+    if is_arabic:
+        return (
+            f"**{experiment_name}**\n\n{guidance}\n\n"
+            f"المعلمات الحالية: {formatted_parameters}"
+        )
     if is_french:
         return (
             f"**{experiment_name}**\n\n{guidance}\n\n"
@@ -223,40 +287,4 @@ def local_answer(
     return (
         f"**{experiment_name}**\n\n{guidance}\n\n"
         f"Current parameters: {formatted_parameters}"
-    )
-
-
-def transcribe_audio(audio_bytes, filename, api_key):
-    boundary = f"----VPLab{uuid.uuid4().hex}"
-    parts = [
-        f"--{boundary}\r\n".encode(),
-        f'Content-Disposition: form-data; name="model"\r\n\r\nwhisper-1\r\n'.encode(),
-        f"--{boundary}\r\n".encode(),
-        (
-            f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'
-            "Content-Type: audio/wav\r\n\r\n"
-        ).encode(),
-        audio_bytes,
-        f"\r\n--{boundary}--\r\n".encode(),
-    ]
-    response = _request(
-        f"{API_URL}/audio/transcriptions",
-        api_key,
-        b"".join(parts),
-        f"multipart/form-data; boundary={boundary}",
-    )
-    return json.loads(response)["text"].strip()
-
-
-def synthesize_speech(text, api_key):
-    payload = {
-        "model": "tts-1",
-        "voice": "alloy",
-        "input": text[:4000],
-        "response_format": "mp3",
-    }
-    return _request(
-        f"{API_URL}/audio/speech",
-        api_key,
-        json.dumps(payload).encode("utf-8"),
     )

@@ -3,7 +3,10 @@ from .base import Experiment, Parameter, SimulationResult
 
 def simulate(p):
     if abs(p["focal"]-0)<1e-9: raise ValueError("Focale non nulle requise.")
-    di=1/(1/p["focal"]-1/p["object"])
+    denominator = 1 / p["focal"] - 1 / p["object"]
+    if abs(denominator) < 1e-12:
+        raise ValueError("Object at the focal plane: the image is at infinity.")
+    di=1/denominator
     mag=-di/p["object"]
     x=np.array([0, p["object"], p["object"], p["object"]+di]); y=np.array([0,0,p["height"],p["height"]*mag])
     return SimulationResult(np.array([p["object"],di,mag]),np.array([p["object"],di,mag]),

@@ -20,6 +20,41 @@ def analyze_result(result, lang="en"):
     ) if changes.size > 1 else 0
     oscillatory = turns >= 3
 
+    if lang == "ar":
+        if oscillatory:
+            behavior = "تتغير الكمية المرسومة بصورة اهتزازية خلال فترة المحاكاة."
+        elif positive and not negative:
+            behavior = "تزداد الكمية خلال فترة المحاكاة."
+        elif negative and not positive:
+            behavior = "تتناقص الكمية خلال فترة المحاكاة."
+        elif not positive and not negative:
+            behavior = "تبقى الكمية ثابتة خلال فترة المحاكاة."
+        else:
+            behavior = "تتغير الكمية بصورة غير رتيبة."
+        lines = [
+            f"**السلوك:** {behavior}",
+            f"**معادلة النموذج:** {result.equation or 'غير محددة'}",
+            (f"**النتائج العددية:** القيمة الصغرى {np.min(y):.5g}، العظمى "
+             f"{np.max(y):.5g}، المتوسط {np.mean(y):.5g}؛ والقيمة النهائية {y[-1]:.5g}."),
+            (f"**قراءة الرسم:** أكبر قيمة مطلقة هي {abs(y[peak_index]):.5g} "
+             f"عند {result.x_label} = {x[peak_index]:.5g}."),
+        ]
+        related = []
+        for name, values in result.series.items():
+            values = np.asarray(values, dtype=float)
+            values = values[np.isfinite(values)]
+            if values.size and values.size == np.asarray(result.x).size:
+                related.append(
+                    f"{name}: من {np.min(values):.5g} إلى {np.max(values):.5g}"
+                )
+        if related:
+            lines.append("**الكميات المرتبطة:** " + "؛ ".join(related))
+        lines.append(
+            "**الخلاصة العلمية:** تتوافق النتائج نوعياً مع النموذج؛ "
+            "وتحدد قيم المعلمات مقدار النتائج وشكل المنحنيات."
+        )
+        return "\n\n".join(lines)
+
     if lang == "fr":
         if oscillatory:
             behavior = "La grandeur varie de façon oscillatoire sur l'intervalle simulé."
