@@ -71,23 +71,127 @@ if pending_record:
 st.markdown(
     """
 <style>
+:root {
+  --vplab-text: #000000;
+  --vplab-input: #F2F2F2;
+  --vplab-blue: #003366;
+  --vplab-border: #D9D9D9;
+}
+.stApp {
+  background: #FFFFFF;
+  color: var(--vplab-text);
+}
+.stApp p, .stApp label, .stApp h1, .stApp h2, .stApp h3,
+.stApp h4, .stApp h5, .stApp h6, .stApp [data-testid="stCaption"],
+.stApp [data-testid="stMarkdownContainer"] {
+  color: var(--vplab-text);
+}
 .block-container {padding-top: 1.15rem; padding-bottom: 2rem;}
-[data-testid="stSidebar"] {background: linear-gradient(180deg,#101827 0%,#172554 100%);}
-[data-testid="stSidebar"] * {color: #e5edff;}
+[data-testid="stSidebar"] {
+  background: #FFFFFF;
+  border-right: 1px solid var(--vplab-border);
+}
+[data-testid="stSidebar"] * {color: var(--vplab-text);}
 [data-testid="stMetric"] {
-  background: linear-gradient(135deg,#f8fbff,#edf4ff);
-  border: 1px solid #dbeafe; border-radius: 14px; padding: 12px;
+  background: var(--vplab-input);
+  border: 1px solid var(--vplab-border);
+  border-radius: 14px;
+  padding: 12px;
 }
 .vplab-hero {
-  padding: 1.2rem 1.5rem; border-radius: 18px; margin-bottom: 1rem;
-  background: linear-gradient(110deg,#102a56,#2563eb 60%,#06b6d4);
-  color: white; box-shadow: 0 12px 30px #1e3a8a30;
+  padding: 1.2rem 1.5rem;
+  border: 1px solid var(--vplab-border);
+  border-left: 5px solid var(--vplab-blue);
+  border-radius: 14px;
+  margin-bottom: 1rem;
+  background: #FFFFFF;
+  color: var(--vplab-text);
+  box-shadow: 0 6px 18px #0000000d;
 }
-.vplab-hero h1 {color:white; margin:0;}
-.vplab-hero p {color:#e0f2fe; margin:.35rem 0 0;}
-div[data-testid="stButton"] > button[kind="primary"] {
-  background: linear-gradient(90deg,#2563eb,#0891b2); border:0;
+.vplab-hero h1, .vplab-hero p {color:var(--vplab-text); margin:0;}
+.vplab-hero p {margin:.35rem 0 0;}
+[data-testid="stTextInput"] input,
+[data-testid="stNumberInput"] input,
+[data-testid="stTextArea"] textarea,
+[data-baseweb="input"] input,
+[data-baseweb="select"] > div {
+  background: var(--vplab-input) !important;
+  color: var(--vplab-text) !important;
+  border-color: var(--vplab-border) !important;
 }
+[data-testid="stTextInput"] input:focus,
+[data-testid="stNumberInput"] input:focus,
+[data-testid="stTextArea"] textarea:focus,
+[data-baseweb="input"] input:focus,
+[data-baseweb="select"] > div:focus-within {
+  border-color: var(--vplab-blue) !important;
+  box-shadow: 0 0 0 1px var(--vplab-blue) !important;
+}
+[role="listbox"], [role="option"], [data-baseweb="menu"] {
+  background: #FFFFFF;
+  color: var(--vplab-text);
+}
+[role="option"][aria-selected="true"],
+[role="option"]:hover {
+  background: var(--vplab-blue) !important;
+  color: #FFFFFF !important;
+}
+[role="option"][aria-selected="true"] *,
+[role="option"]:hover * {color:#FFFFFF !important;}
+[data-testid="stButton"] > button,
+[data-testid="stFormSubmitButton"] > button,
+[data-testid="stDownloadButton"] > button {
+  background: var(--vplab-blue);
+  color: #FFFFFF;
+  border: 1px solid var(--vplab-blue);
+  border-radius: 8px;
+}
+[data-testid="stButton"] > button:hover,
+[data-testid="stFormSubmitButton"] > button:hover,
+[data-testid="stDownloadButton"] > button:hover {
+  background: #004080;
+  color: #FFFFFF;
+  border-color: #004080;
+}
+[data-testid="stButton"] > button:disabled,
+[data-testid="stFormSubmitButton"] > button:disabled,
+[data-testid="stDownloadButton"] > button:disabled {
+  background: var(--vplab-border);
+  color: var(--vplab-text);
+  border-color: var(--vplab-border);
+}
+[data-testid="stRadio"] input,
+[data-testid="stCheckbox"] input,
+[data-baseweb="slider"] [role="slider"] {
+  accent-color: var(--vplab-blue);
+}
+[data-testid="stRadio"] label:has(input:checked) {
+  background: var(--vplab-blue);
+  color: #FFFFFF;
+  border-radius: 7px;
+  padding: .3rem .55rem;
+}
+[data-testid="stRadio"] label:has(input:checked) * {color:#FFFFFF;}
+[role="tab"][aria-selected="true"],
+[data-testid="stSegmentedControl"] button[aria-pressed="true"] {
+  background: var(--vplab-blue) !important;
+  color: #FFFFFF !important;
+}
+[role="tab"][aria-selected="true"] *,
+[data-testid="stSegmentedControl"] button[aria-pressed="true"] * {
+  color: #FFFFFF !important;
+}
+[data-testid="stExpander"] {
+  border: 1px solid var(--vplab-border);
+  border-radius: 10px;
+}
+[data-testid="stDataFrame"] {
+  border: 1px solid var(--vplab-border);
+}
+[data-testid="stProgressBar"] > div > div {
+  background: var(--vplab-blue);
+}
+a {color:var(--vplab-blue);}
 </style>
 """,
     unsafe_allow_html=True,
